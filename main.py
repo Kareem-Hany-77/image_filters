@@ -9,40 +9,13 @@ from matplotlib.widgets import Button
 from matplotlib.patches import Rectangle
 from matplotlib.transforms import Bbox
 
+from uploader import pick_image_path, load_rgb, image_name
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-# ---------------------------------------------------------------
-# Settings: change these paths to your own images
-# ---------------------------------------------------------------
-IMAGE_NAME = "Goat.jpg"
-ORIGINAL_PATH = r"C:\Users\PC\PycharmProjects\PythonProject\Goat.jpg"
-
-
-def find_image(name=IMAGE_NAME):
-    """Look in the 'pic' folder, then next to main.py and in every parent folder, then at the original path."""
-    folders = [os.path.join(HERE, "pic")]
-    folder = HERE
-    while True:
-        folders.append(folder)
-        parent = os.path.dirname(folder)
-        if parent == folder:
-            break
-        folder = parent
-
-    for folder in folders:
-        candidate = os.path.join(folder, name)
-        if os.path.isfile(candidate):
-            return candidate
-    if os.path.isfile(ORIGINAL_PATH):
-        return ORIGINAL_PATH
-    raise FileNotFoundError(
-        "Could not find " + name + ". Put it in the 'pic' folder or set IMAGE_PATH at the top of main.py."
-    )
-
-
-IMAGE_PATH = find_image()    # main image  (or write your own path here)
-IMAGE2_PATH = IMAGE_PATH     # 2nd image (used by Matching and Add/Sub)
+# The images are NOT stored in the code any more: the user uploads them with the buttons
+# in the window ('Upload image' and 'Upload 2nd image'). The code for that is in uploader.py.
 
 # The filter files (in the folders 'histogram' and 'operations'), in menu order.
 # Every file has NAME, INFO and apply(arr, arr2) -> list of (title, data, kind) to display.
@@ -74,13 +47,6 @@ BTN = "#313244"
 BTN_HOVER = "#45475a"
 ACCENT = "#89b4fa"    # active button / highlights
 ERROR = "#f38ba8"
-
-
-def load_rgb(path):
-    img = plt.imread(path)
-    if img.dtype != np.uint8:      # png files are read as 0-1, bring them to 0-255
-        img = img * 255
-    return img[:, :, :3].astype(np.float64)
 
 
 def style_card(ax):
@@ -124,8 +90,8 @@ def placeholder(ax, message):
 
 
 def main():
-    arr = load_rgb(IMAGE_PATH)
-    arr2 = load_rgb(IMAGE2_PATH)
+    # the uploaded images; arr2 (used by Matching and Add/Sub) follows the main image until a 2nd one is uploaded
+    state = {"arr": None, "arr2": None, "name": None, "name2": None, "own2": False}
 
     modules = [importlib.import_module(name) for name in FILTER_FILES]
     count = len(modules)
@@ -135,7 +101,7 @@ def main():
 
     # ---- header
     fig.text(0.02, 0.945, "Image Filters", color=TEXT, fontsize=20, fontweight="bold", va="center")
-    fig.text(0.02, 0.905, os.path.basename(IMAGE_PATH), color=MUTED, fontsize=10, va="center")
+    file_label = fig.text(0.02, 0.905, "No image yet", color=MUTED, fontsize=10, va="center")
 
     # ---- panels: the original + up to 3 results (positions depend on how many are shown)
     axes = [fig.add_axes([0, 0, 1, 1]) for _ in range(4)]
@@ -149,10 +115,11 @@ def main():
                 ax.set_position([X0 + i * (w + gap), Y0, w, Y1 - Y0])
 
     layout(2)
-    draw(axes[0], "Original", arr.astype(np.uint8), "rgb")
+    placeholder(axes[0], "Click 'Upload image' to start")
+    axes[0].set_title("Original", color=TEXT, fontsize=12, fontweight="bold", pad=10)
     placeholder(axes[1], "Pick a filter on the left")
 
-    status = fig.text(X0, 0.09, "Scroll the menu with the mouse wheel, or use the Up / Down keys.",
+    status = fig.text(X0, 0.09, "Upload an image first, then pick a filter. Scroll the menu with the mouse wheel or Up / Down keys.",
                       color=MUTED, fontsize=11, va="center")
 
     # ---------------------------------------------------------------
@@ -235,12 +202,17 @@ def main():
     def on_click(index):
         module = modules[index]
         set_active(index)
+        if state["arr"] is None:
+            status.set_color(ERROR)
+            status.set_text("Upload an image first (button at the bottom left).")
+            fig.canvas.draw_idle()
+            return
         status.set_color(MUTED)
         status.set_text("Processing...")
         fig.canvas.draw()
         fig.canvas.flush_events()
         try:
-            panels = module.apply(arr, arr2)
+            panels = module.apply(state["arr"], state["arr2"])
         except Exception as e:  # show the problem in the window instead of crashing
             traceback.print_exc()
             status.set_color(ERROR)
@@ -255,6 +227,60 @@ def main():
         status.set_color(TEXT)
         status.set_text(str(index + 1) + ". " + module.NAME + "  -  " + module.INFO)
         fig.canvas.draw_idle()
+
+    # ---------------------------------------------------------------
+    # Upload buttons (the file dialog itself lives in uploader.py)
+    # ---------------------------------------------------------------
+    def upload(second):
+        path = pick_image_path("Choose the 2nd image" if second else "Choose an image")
+        if not path:
+            return                                   # cancelled
+        try:
+            img = load_rgb(path)
+        except Exception as e:
+            traceback.print_exc()
+            status.set_color(ERROR)
+            status.set_text("Could not open that file: " + str(e))
+            fig.canvas.draw_idle()
+            return
+
+        if second:
+            state.update(arr2=img, name2=image_name(path), own2=True)
+        else:
+            state.update(arr=img, name=image_name(path))
+            if not state["own2"]:
+                state.update(arr2=img, name2=None)
+            draw(axes[0], "Original", img.astype(np.uint8), "rgb")
+
+        label = state["name"] or "No image yet"
+        if state["own2"]:
+            label += "   |   2nd image: " + state["name2"]
+        file_label.set_text(label)
+
+        if state["arr"] is None:
+            fig.canvas.draw_idle()
+        elif menu["active"] is not None:
+            on_click(menu["active"])                 # run the chosen filter again on the new image
+        else:
+            layout(2)
+            placeholder(axes[1], "Pick a filter on the left")
+            status.set_color(TEXT)
+            status.set_text("Loaded " + image_name(path) + ". Now pick a filter on the left.")
+            fig.canvas.draw_idle()
+
+    upload_buttons = []
+    for text, second, x in (("Upload image", False, 0.02), ("Upload 2nd image", True, 0.122)):
+        uax = fig.add_axes([x, 0.03, 0.098, 0.06])
+        ub = Button(uax, text, color=ACCENT if not second else BTN, hovercolor=BTN_HOVER if second else "#b4befe")
+        ub.label.set_color(BG if not second else TEXT)
+        ub.label.set_fontsize(10)
+        ub.label.set_fontweight("bold")
+        for sp in uax.spines.values():
+            sp.set_visible(False)
+        ub.on_clicked(lambda event, sec=second: upload(sec))
+        upload_buttons.append(ub)
+    fig._upload_buttons = upload_buttons
+    fig._upload = upload
 
     for i, module in enumerate(modules):
         bax = fig.add_axes([0.02, 0.5, 0.20, bh])
