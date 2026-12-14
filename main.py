@@ -1,9 +1,13 @@
 import os
 import sys
 import importlib
+import time
+import traceback
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Button
+from matplotlib.patches import Rectangle
+from matplotlib.transforms import Bbox
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -16,38 +20,48 @@ ORIGINAL_PATH = r"C:\Users\PC\PycharmProjects\PythonProject\Goat.jpg"
 
 
 def find_image(name=IMAGE_NAME):
-    """Look for the image next to main.py, then in every parent folder, then at the original path."""
+    """Look in the 'pic' folder, then next to main.py and in every parent folder, then at the original path."""
+    folders = [os.path.join(HERE, "pic")]
     folder = HERE
     while True:
-        candidate = os.path.join(folder, name)
-        if os.path.isfile(candidate):
-            return candidate
+        folders.append(folder)
         parent = os.path.dirname(folder)
         if parent == folder:
             break
         folder = parent
+
+    for folder in folders:
+        candidate = os.path.join(folder, name)
+        if os.path.isfile(candidate):
+            return candidate
     if os.path.isfile(ORIGINAL_PATH):
         return ORIGINAL_PATH
     raise FileNotFoundError(
-        "Could not find " + name + ". Put it next to main.py or set IMAGE_PATH at the top of main.py."
+        "Could not find " + name + ". Put it in the 'pic' folder or set IMAGE_PATH at the top of main.py."
     )
 
 
 IMAGE_PATH = find_image()    # main image  (or write your own path here)
 IMAGE2_PATH = IMAGE_PATH     # 2nd image (used by Matching and Add/Sub)
 
-# (button label, file name without .py)  -> each file has an apply(arr, arr2) function
-FILTERS = [
-    ("1. Histogram", "1_histogram"),
-    ("2. Contrast", "2_contrast"),
-    ("3. Brightness", "3_brightness"),
-    ("4. Power law", "4_power_law"),
-    ("5. Equalization", "5_equ"),
-    ("6. Matching", "6_matching"),
-    ("7. Add / Sub", "7_add"),
-    ("8. Negative", "8_negative"),
+# The filter files (in the folders 'histogram' and 'operations'), in menu order.
+# Every file has NAME, INFO and apply(arr, arr2) -> list of (title, data, kind) to display.
+FILTER_FILES = [
+    "histogram.1_histogram",
+    "operations.2_contrast",
+    "operations.3_brightness",
+    "operations.4_power_law",
+    "histogram.5_equ",
+    "histogram.6_matching",
+    "operations.7_add",
+    "operations.8_negative",
+    "operations.9_gray",
+    "operations.10_rgb_split",
+    "operations.11_zoom_nearest",
+    "operations.12_zoom_bilinear",
+    "operations.13_smoothing",
 ]
-
+VISIBLE = 8   # how many buttons fit on screen, the menu scrolls for the rest
 
 # ---------------------------------------------------------------
 # UI theme
@@ -61,20 +75,12 @@ BTN_HOVER = "#45475a"
 ACCENT = "#89b4fa"    # active button / highlights
 ERROR = "#f38ba8"
 
-DESCRIPTIONS = {
-    "1_histogram": "Counts how many pixels have each gray level (0-255).",
-    "2_contrast": "Contrast stretching: spreads the gray levels to the full 0-255 range.",
-    "3_brightness": "Brightness: adds a constant offset to every gray value.",
-    "4_power_law": "Power-law (gamma) correction: brightens dark areas when gamma < 1.",
-    "5_equ": "Histogram equalization: flattens the histogram to improve contrast.",
-    "6_matching": "Histogram matching: reshapes the histogram to look like the 2nd image.",
-    "7_add": "Adds and subtracts the 2nd image (resized with bilinear interpolation).",
-    "8_negative": "Negative: inverts every color (255 - value).",
-}
-
 
 def load_rgb(path):
-    return plt.imread(path)[:, :, :3].astype(np.float64)
+    img = plt.imread(path)
+    if img.dtype != np.uint8:      # png files are read as 0-1, bring them to 0-255
+        img = img * 255
+    return img[:, :, :3].astype(np.float64)
 
 
 def style_card(ax):
@@ -88,6 +94,7 @@ def draw(ax, title, data, kind):
     ax.clear()
     style_card(ax)
     if kind == "hist":
+        ax.set_aspect("auto")       # an image before it leaves aspect = "equal", clear() doesn't reset it
         ax.bar(np.arange(256), data, width=1.0, color=ACCENT)
         ax.set_xlim(0, 255)
         ax.set_xlabel("Intensity", color=MUTED, fontsize=9)
@@ -100,6 +107,7 @@ def draw(ax, title, data, kind):
             ax.imshow(data, cmap="gray", vmin=0, vmax=255)
         else:
             ax.imshow(data)
+        ax.set_aspect("equal")
         ax.set_xticks([])
         ax.set_yticks([])
     ax.set_title(title, color=TEXT, fontsize=12, fontweight="bold", pad=10)
@@ -119,7 +127,8 @@ def main():
     arr = load_rgb(IMAGE_PATH)
     arr2 = load_rgb(IMAGE2_PATH)
 
-    modules = {name: importlib.import_module(name) for _, name in FILTERS}
+    modules = [importlib.import_module(name) for name in FILTER_FILES]
+    count = len(modules)
 
     fig = plt.figure(figsize=(14, 8), facecolor=BG)
     fig.canvas.manager.set_window_title("Image Filters")
@@ -128,87 +137,177 @@ def main():
     fig.text(0.02, 0.945, "Image Filters", color=TEXT, fontsize=20, fontweight="bold", va="center")
     fig.text(0.02, 0.905, os.path.basename(IMAGE_PATH), color=MUTED, fontsize=10, va="center")
 
-    # ---- image panels (positions are changed depending on how many are shown)
-    ax_orig = fig.add_axes([0, 0, 1, 1])
-    ax_res = fig.add_axes([0, 0, 1, 1])
-    ax_extra = fig.add_axes([0, 0, 1, 1])
-
+    # ---- panels: the original + up to 3 results (positions depend on how many are shown)
+    axes = [fig.add_axes([0, 0, 1, 1]) for _ in range(4)]
     X0, X1, Y0, Y1 = 0.25, 0.98, 0.17, 0.84
 
     def layout(n, gap=0.025):
         w = (X1 - X0 - gap * (n - 1)) / n
-        for i, ax in enumerate([ax_orig, ax_res, ax_extra][:n]):
-            ax.set_position([X0 + i * (w + gap), Y0, w, Y1 - Y0])
-        ax_extra.set_visible(n == 3)
+        for i, ax in enumerate(axes):
+            ax.set_visible(i < n)
+            if i < n:
+                ax.set_position([X0 + i * (w + gap), Y0, w, Y1 - Y0])
 
     layout(2)
-    draw(ax_orig, "Original", arr.astype(np.uint8), "rgb")
-    placeholder(ax_res, "Pick a filter on the left")
+    draw(axes[0], "Original", arr.astype(np.uint8), "rgb")
+    placeholder(axes[1], "Pick a filter on the left")
 
-    # ---- status line
-    status = fig.text(X0, 0.09, "Tip: you can also press the keys 1-8.", color=MUTED, fontsize=11,
-                      va="center")
+    status = fig.text(X0, 0.09, "Scroll the menu with the mouse wheel, or use the Up / Down keys.",
+                      color=MUTED, fontsize=11, va="center")
 
-    buttons = {}
+    # ---------------------------------------------------------------
+    # Side menu with smooth scrolling
+    #   cur    = where the menu is now (in rows, can be 2.37 while it glides)
+    #   target = where the mouse wheel wants it to be
+    # While it glides, only the menu area is redrawn (blitting), so it stays fast.
+    # ---------------------------------------------------------------
+    top, bh, gap = 0.84, 0.075, 0.017
+    pitch = bh + gap
+    max_offset = max(0, count - VISIBLE)
+    menu = {"cur": 0.0, "target": 0.0, "active": None, "running": False, "last": 0.0,
+            "bg": None, "bbox": None}
+    buttons = []
 
-    def set_active(active_name):
-        for name, btn in buttons.items():
-            on = (name == active_name)
+    def place_buttons():
+        for i, btn in enumerate(buttons):
+            row = i - menu["cur"]
+            btn.ax.set_visible(-1 < row < VISIBLE)                  # also shown while sliding in / out
+            btn.set_active(-0.01 <= row <= VISIBLE - 0.99)          # only whole buttons react to clicks
+            btn.ax.set_position([0.02, top - bh - row * pitch, 0.20, bh])
+        thumb.set_y(menu["cur"] / count)
+        thumb.set_height(VISIBLE / count)
+
+    def draw_menu():
+        for ax in menu_axes:
+            if ax.get_visible():
+                fig.draw_artist(ax)
+
+    def on_draw(event):
+        # after every normal draw: remember the background behind the menu, then draw the menu on it
+        region = Bbox.from_extents(0, top - VISIBLE * pitch + gap - 0.003, 0.24, top + 0.003)
+        menu["bbox"] = fig.transFigure.transform_bbox(region)
+        menu["bg"] = fig.canvas.copy_from_bbox(menu["bbox"])
+        draw_menu()
+
+    def refresh_menu():
+        if menu["bg"] is None:                       # window not drawn yet
+            fig.canvas.draw_idle()
+            return
+        fig.canvas.restore_region(menu["bg"])
+        draw_menu()
+        fig.canvas.blit(menu["bbox"])
+
+    def tick():
+        now = time.perf_counter()
+        dt = min(now - menu["last"], 0.1)
+        menu["last"] = now
+        diff = menu["target"] - menu["cur"]
+        if abs(diff) < 0.005:                        # arrived
+            menu["cur"] = menu["target"]
+            menu["running"] = False
+            timer.stop()
+        else:                                        # ease out: big steps first, small steps at the end
+            menu["cur"] += diff * (1 - np.exp(-dt * 14))
+        place_buttons()
+        refresh_menu()
+
+    def scroll_to(target):
+        menu["target"] = float(np.clip(target, 0, max_offset))
+        if not fig.canvas.supports_blit:             # no fast redraw available: just jump
+            menu["cur"] = float(round(menu["target"]))
+            place_buttons()
+            fig.canvas.draw_idle()
+        elif not menu["running"]:
+            menu["running"] = True
+            menu["last"] = time.perf_counter()
+            timer.start()
+
+    def set_active(index):
+        menu["active"] = index
+        for i, btn in enumerate(buttons):
+            on = (i == index)
             btn.color = ACCENT if on else BTN
             btn.hovercolor = ACCENT if on else BTN_HOVER
             btn.ax.set_facecolor(btn.color)
             btn.label.set_color(BG if on else TEXT)
             btn.label.set_fontweight("bold" if on else "normal")
 
-    def on_click(name):
-        label = dict((n, l) for l, n in FILTERS)[name]
-        set_active(name)
+    def on_click(index):
+        module = modules[index]
+        set_active(index)
         status.set_color(MUTED)
         status.set_text("Processing...")
         fig.canvas.draw()
         fig.canvas.flush_events()
         try:
-            out = modules[name].apply(arr, arr2)
+            panels = module.apply(arr, arr2)
         except Exception as e:  # show the problem in the window instead of crashing
+            traceback.print_exc()
             status.set_color(ERROR)
             status.set_text("Error: " + str(e))
             fig.canvas.draw_idle()
             return
 
-        draw(ax_res, out["title"], out["result"], out["kind"])
-        gap = 0.06 if out["kind"] == "hist" else 0.025   # histogram needs room for its axis labels
-        if out["extra"]:
-            t, img, k = out["extra"]
-            layout(3, gap)
-            draw(ax_extra, t, img, k)
-        else:
-            layout(2, gap)
+        gap_w = 0.06 if any(kind == "hist" for _, _, kind in panels) else 0.025   # room for histogram labels
+        layout(len(panels) + 1, gap_w)
+        for ax, (title, data, kind) in zip(axes[1:], panels):
+            draw(ax, title, data, kind)
         status.set_color(TEXT)
-        status.set_text(label[3:] + "  -  " + DESCRIPTIONS.get(name, ""))
+        status.set_text(str(index + 1) + ". " + module.NAME + "  -  " + module.INFO)
         fig.canvas.draw_idle()
 
-    # ---- side menu: 8 buttons stacked vertically
-    top, bh, gap = 0.84, 0.075, 0.017
-    for i, (label, name) in enumerate(FILTERS):
-        y = top - bh - i * (bh + gap)
-        bax = fig.add_axes([0.02, y, 0.20, bh])
-        btn = Button(bax, label, color=BTN, hovercolor=BTN_HOVER)
+    for i, module in enumerate(modules):
+        bax = fig.add_axes([0.02, 0.5, 0.20, bh])
+        btn = Button(bax, str(i + 1) + ". " + module.NAME, color=BTN, hovercolor=BTN_HOVER)
         btn.label.set_color(TEXT)
         btn.label.set_fontsize(12)
         for sp in bax.spines.values():
             sp.set_visible(False)
-        btn.on_clicked(lambda event, n=name: on_click(n))
-        buttons[name] = btn
+        btn.on_clicked(lambda event, n=i: on_click(n))
+        buttons.append(btn)
 
-    # keyboard shortcuts 1-8
+    # scrollbar next to the menu
+    sax = fig.add_axes([0.228, top - VISIBLE * pitch + gap, 0.006, VISIBLE * pitch - gap])
+    sax.set_xlim(0, 1)
+    sax.set_ylim(1, 0)
+    sax.axis("off")
+    sax.add_patch(Rectangle((0, 0), 1, 1, color=BTN))
+    thumb = Rectangle((0, 0), 1, VISIBLE / count, color=MUTED)
+    sax.add_patch(thumb)
+    sax.set_visible(count > VISIBLE)
+
+    # the menu is drawn separately from the rest of the window (that is what makes it fast)
+    menu_axes = [b.ax for b in buttons] + [sax]
+    for ax in menu_axes:
+        ax.set_animated(True)
+
+    timer = fig.canvas.new_timer(interval=16)        # ~60 frames per second
+    timer.add_callback(tick)
+
+    # mouse wheel scrolls the menu, Up / Down keys pick the previous / next filter
+    def on_scroll(event):
+        scroll_to(menu["target"] - event.step)
+
     def on_key(event):
-        if event.key in list("12345678"):
-            on_click(FILTERS[int(event.key) - 1][1])
+        if event.key in ("up", "down"):
+            current = menu["active"] if menu["active"] is not None else (-1 if event.key == "down" else count)
+            new = int(np.clip(current + (1 if event.key == "down" else -1), 0, count - 1))
+            if new < menu["target"]:
+                scroll_to(new)
+            elif new > menu["target"] + VISIBLE - 1:
+                scroll_to(new - VISIBLE + 1)
+            on_click(new)
 
+    fig.canvas.mpl_connect("draw_event", on_draw)
+    fig.canvas.mpl_connect("scroll_event", on_scroll)
     fig.canvas.mpl_connect("key_press_event", on_key)
 
+    place_buttons()
     fig._buttons = buttons
+    fig._menu = menu
+    fig._menu_axes = menu_axes
     fig._on_click = on_click
+    fig._tick = tick
     return fig
 
 
