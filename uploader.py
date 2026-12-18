@@ -1,10 +1,13 @@
 """Lets the user pick an image from their computer and turns it into a numpy array.
 
-main.py only calls two things from here:
+main.py calls these from here:
     pick_image_path(title)  -> opens the file dialog, returns a path (or None if cancelled)
     load_rgb(path)          -> reads any image file, returns a float array (h, w, 3) with values 0-255
+    pick_save_path(...)     -> opens the 'save as' window, returns a path (or None if cancelled)
+    save_zip(path, files)   -> writes {file name: bytes} into a .zip file
 """
 import os
+import zipfile
 import numpy as np
 from PIL import Image, ImageOps     # Pillow is installed together with matplotlib
 
@@ -35,6 +38,33 @@ def pick_image_path(title="Choose an image"):
     finally:
         root.destroy()
     return path or None
+
+
+def pick_save_path(title="Save as", default_name="result.zip"):
+    """Open the system 'save as' window for a .zip file. Returns the chosen path, or None if cancelled."""
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except ImportError:                       # Python without tkinter: save next to the program
+        return os.path.abspath(default_name)
+
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    try:
+        path = filedialog.asksaveasfilename(parent=root, title=title, initialfile=default_name,
+                                            defaultextension=".zip", filetypes=[("Zip file", "*.zip")])
+    finally:
+        root.destroy()
+    return path or None
+
+
+def save_zip(path, files):
+    """Write {file name inside the zip: bytes} to a .zip file. Returns the size of the zip in bytes."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return os.path.getsize(path)
 
 
 def load_rgb(path):
