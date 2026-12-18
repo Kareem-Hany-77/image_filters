@@ -2,7 +2,7 @@
 
 A small desktop app for learning **digital image processing**. Upload a picture, pick a filter from the menu and see the result next to your original image.
 
-All filters are written from scratch with plain **NumPy**, so the code is short and easy to read.
+The filters are short and written with plain **NumPy**. Compression also uses `zlib` (part of Python) to pack the bytes.
 
 ![Screenshot](screenshot.png)
 
@@ -40,15 +40,15 @@ All filters are written from scratch with plain **NumPy**, so the code is short 
 | 21 | High-pass | Ideal, Butterworth (order 2) and Gaussian, cutoff 40 | `frequency` |
 | 22 | Add noise | Salt & pepper (5%) and Gaussian (sigma = 25) noise | `restoration` |
 | 23 | Remove noise | Adds Gaussian noise, then cleans it with a geometric mean and a mid-point filter | `restoration` |
-| 24 | Compression | Real **lossless** compression (prediction + Huffman coding): smaller file, every pixel identical. **Download zip** saves the compressed file | `extra` |
-| 25 | Cartoon | Shows your picture in cartoon style: smooth flat colors with clean, smooth outlines | `extra` |
+| 24 | Compression | Real **DCT compression** (like JPEG: 8x8 blocks, quantization, lzma): the file gets much smaller for any picture type, with a little detail lost. **Download zip** saves the compressed file | `extra` |
+| 25 | Cartoon | Shows your picture in cartoon style: smooth flat colors (edge-preserving smoothing plus a few brightness steps) with clean dark outlines | `extra` |
 
 Filters 24 and 25 are **extras that are not in the course PDFs**. In the app they sit in their own purple **EXTRA** section at the end of the menu.
 
 Notes:
 
 - Filters 2-6 and 13-22 work on the **gray** version of the picture. Filters 7, 8, 10, 11, 12, 24 and 25 keep the colors. Filter 23 adds noise to the gray picture and cleans it.
-- *Compression* is real and **lossless**, so no detail is lost: the colors are decorrelated, every pixel is predicted from its neighbours (the best of 4 ways per row), only the small prediction errors are kept, runs of zeros are merged and everything is Huffman coded into bytes. The picture is then read back from those bytes and checked to be identical to the original. The title shows the real file size. Click **Download zip** (bottom right, only shown for this filter) to save the `.cmp` file, the restored `.png` and `decompress.py`, which turns a `.cmp` back into a picture (`python decompress.py picture.cmp`). On photos the file is usually a bit smaller than the same picture saved as PNG.
+- *Compression* is real and **lossy**: the picture is split into 8x8 blocks, each block goes through a DCT, the coefficients are quantized (high frequencies are rounded much harder, the eye hardly sees them) and the numbers are packed with `lzma`. Colors are stored at half size. A lossless method cannot make a `.jpg` smaller (the pixels of a jpg are already the result of lossy compression), which is why this one is lossy. The title shows the real file size and the PSNR. Change `QUALITY` at the top of the file (1-100, default 40) for a smaller file or a better picture. Click **Download zip** (bottom right, only shown for this filter) to save the `.cmp` file, the restored picture (same type you uploaded) and `decompress.py` (`python decompress.py picture.cmp`, or `python decompress.py picture.cmp new.bmp` for any other type).
 - The zoom filters automatically pick the most detailed 30x30 area of the picture.
 - *Matching* and *Add / Sub* use a second picture, which is the same picture unless you upload a different one (see [Using the app](#using-the-app)).
 - The noise filters always add the same noise (fixed random seed), so you get the same result every time.
