@@ -9,7 +9,7 @@ from matplotlib.widgets import Button
 from matplotlib.patches import Rectangle
 from matplotlib.transforms import Bbox
 
-from uploader import pick_image_path, load_rgb, image_name
+from uploader import pick_image_path, load_rgb, image_name, pick_save_path, save_zip
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -17,7 +17,7 @@ sys.path.insert(0, HERE)
 # The images are NOT stored in the code any more: the user uploads them with the buttons
 # in the window ('Upload image' and 'Upload 2nd image'). The code for that is in uploader.py.
 
-# The filter files (in the folders 'histogram' and 'operations'), in menu order.
+# The filter files (in the folders 'histogram', 'operations', 'frequency' and 'restoration'), in menu order.
 # Every file has NAME, INFO and apply(arr, arr2) -> list of (title, data, kind) to display.
 FILTER_FILES = [
     "histogram.1_histogram",
@@ -33,6 +33,22 @@ FILTER_FILES = [
     "operations.11_zoom_nearest",
     "operations.12_zoom_bilinear",
     "operations.13_smoothing",
+    "operations.14_quantization",
+    "operations.15_filters",
+    "operations.16_edge_detection",
+    "operations.17_sharpening",
+    "operations.18_unsharp_masking",
+    "frequency.19_fft",
+    "frequency.20_lowpass",
+    "frequency.21_highpass",
+    "restoration.22_add_noise",
+    "restoration.23_remove_noise",
+]
+
+# Extra filters that are NOT in the course PDFs. They get their own section in the menu.
+EXTRA_FILES = [
+    "extra.24_compression",
+    "extra.25_cartoon",
 ]
 VISIBLE = 8   # how many buttons fit on screen, the menu scrolls for the rest
 
@@ -46,6 +62,9 @@ MUTED = "#7f849c"
 BTN = "#313244"
 BTN_HOVER = "#45475a"
 ACCENT = "#89b4fa"    # active button / highlights
+EXTRA_BTN = "#3b3050"       # the extra section has its own colors
+EXTRA_HOVER = "#51426b"
+EXTRA_ACCENT = "#cba6f7"
 ERROR = "#f38ba8"
 
 
@@ -93,8 +112,12 @@ def main():
     # the uploaded images; arr2 (used by Matching and Add/Sub) follows the main image until a 2nd one is uploaded
     state = {"arr": None, "arr2": None, "name": None, "name2": None, "own2": False}
 
-    modules = [importlib.import_module(name) for name in FILTER_FILES]
+    modules = [importlib.import_module(name) for name in FILTER_FILES + EXTRA_FILES]
     count = len(modules)
+    core = len(FILTER_FILES)
+    rows = count + 1                                   # + one row for the 'EXTRA' header
+    row_of = [i if i < core else i + 1 for i in range(count)]
+    is_extra = [i >= core for i in range(count)]
 
     fig = plt.figure(figsize=(14, 8), facecolor=BG)
     fig.canvas.manager.set_window_title("Image Filters")
@@ -103,16 +126,21 @@ def main():
     fig.text(0.02, 0.945, "Image Filters", color=TEXT, fontsize=20, fontweight="bold", va="center")
     file_label = fig.text(0.02, 0.905, "No image yet", color=MUTED, fontsize=10, va="center")
 
-    # ---- panels: the original + up to 3 results (positions depend on how many are shown)
-    axes = [fig.add_axes([0, 0, 1, 1]) for _ in range(4)]
+    # ---- panels: the original + up to 5 results (positions depend on how many are shown)
+    axes = [fig.add_axes([0, 0, 1, 1]) for _ in range(6)]
     X0, X1, Y0, Y1 = 0.25, 0.98, 0.17, 0.84
 
     def layout(n, gap=0.025):
-        w = (X1 - X0 - gap * (n - 1)) / n
+        cols = n if n <= 4 else 3                     # more than 4 panels: 2 rows of 3
+        rows = 1 if n <= 4 else 2
+        row_gap = 0.09
+        w = (X1 - X0 - gap * (cols - 1)) / cols
+        h = (Y1 - Y0 - row_gap * (rows - 1)) / rows
         for i, ax in enumerate(axes):
             ax.set_visible(i < n)
             if i < n:
-                ax.set_position([X0 + i * (w + gap), Y0, w, Y1 - Y0])
+                r, c = divmod(i, cols)
+                ax.set_position([X0 + c * (w + gap), Y1 - h - r * (h + row_gap), w, h])
 
     layout(2)
     placeholder(axes[0], "Click 'Upload image' to start")
@@ -130,19 +158,22 @@ def main():
     # ---------------------------------------------------------------
     top, bh, gap = 0.84, 0.075, 0.017
     pitch = bh + gap
-    max_offset = max(0, count - VISIBLE)
+    max_offset = max(0, rows - VISIBLE)
     menu = {"cur": 0.0, "target": 0.0, "active": None, "running": False, "last": 0.0,
             "bg": None, "bbox": None}
     buttons = []
 
     def place_buttons():
         for i, btn in enumerate(buttons):
-            row = i - menu["cur"]
+            row = row_of[i] - menu["cur"]
             btn.ax.set_visible(-1 < row < VISIBLE)                  # also shown while sliding in / out
             btn.set_active(-0.01 <= row <= VISIBLE - 0.99)          # only whole buttons react to clicks
             btn.ax.set_position([0.02, top - bh - row * pitch, 0.20, bh])
-        thumb.set_y(menu["cur"] / count)
-        thumb.set_height(VISIBLE / count)
+        row = core - menu["cur"]                                    # the 'EXTRA' header
+        header.set_visible(-1 < row < VISIBLE)
+        header.set_position([0.02, top - bh - row * pitch, 0.20, bh])
+        thumb.set_y(menu["cur"] / rows)
+        thumb.set_height(VISIBLE / rows)
 
     def draw_menu():
         for ax in menu_axes:
@@ -193,8 +224,9 @@ def main():
         menu["active"] = index
         for i, btn in enumerate(buttons):
             on = (i == index)
-            btn.color = ACCENT if on else BTN
-            btn.hovercolor = ACCENT if on else BTN_HOVER
+            accent, base, hover = (EXTRA_ACCENT, EXTRA_BTN, EXTRA_HOVER) if is_extra[i] else (ACCENT, BTN, BTN_HOVER)
+            btn.color = accent if on else base
+            btn.hovercolor = accent if on else hover
             btn.ax.set_facecolor(btn.color)
             btn.label.set_color(BG if on else TEXT)
             btn.label.set_fontweight("bold" if on else "normal")
@@ -202,6 +234,7 @@ def main():
     def on_click(index):
         module = modules[index]
         set_active(index)
+        dax.set_visible(hasattr(module, "export"))
         if state["arr"] is None:
             status.set_color(ERROR)
             status.set_text("Upload an image first (button at the bottom left).")
@@ -282,9 +315,53 @@ def main():
     fig._upload_buttons = upload_buttons
     fig._upload = upload
 
+    # ---------------------------------------------------------------
+    # Download button: only shown for filters that can save a real file (they have an export function)
+    # ---------------------------------------------------------------
+    def download():
+        index = menu["active"]
+        if index is None or state["arr"] is None or not hasattr(modules[index], "export"):
+            return
+        stem = os.path.splitext(state["name"])[0]
+        status.set_color(MUTED)
+        status.set_text("Preparing the files...")
+        fig.canvas.draw()
+        fig.canvas.flush_events()
+        try:
+            files = modules[index].export(state["arr"], state["arr2"], stem)
+            path = pick_save_path("Save the zip file", stem + "_" + modules[index].NAME.lower() + ".zip")
+            if not path:
+                status.set_text("Download cancelled.")
+                fig.canvas.draw_idle()
+                return
+            size = save_zip(path, files)
+        except Exception as e:
+            traceback.print_exc()
+            status.set_color(ERROR)
+            status.set_text("Could not save the zip: " + str(e))
+            fig.canvas.draw_idle()
+            return
+        status.set_color(TEXT)
+        status.set_text("Saved " + os.path.basename(path) + " (" + str(round(size / 1024)) + " KB, "
+                        + str(len(files)) + " files).")
+        fig.canvas.draw_idle()
+
+    dax = fig.add_axes([0.80, 0.015, 0.18, 0.055])
+    download_btn = Button(dax, "Download zip", color=EXTRA_ACCENT, hovercolor="#dcc6fa")
+    download_btn.label.set_color(BG)
+    download_btn.label.set_fontsize(10)
+    download_btn.label.set_fontweight("bold")
+    for sp in dax.spines.values():
+        sp.set_visible(False)
+    download_btn.on_clicked(lambda event: download())
+    dax.set_visible(False)
+    fig._download_button = download_btn
+    fig._download = download
+
     for i, module in enumerate(modules):
         bax = fig.add_axes([0.02, 0.5, 0.20, bh])
-        btn = Button(bax, str(i + 1) + ". " + module.NAME, color=BTN, hovercolor=BTN_HOVER)
+        btn = Button(bax, str(i + 1) + ". " + module.NAME,
+                     color=EXTRA_BTN if is_extra[i] else BTN, hovercolor=EXTRA_HOVER if is_extra[i] else BTN_HOVER)
         btn.label.set_color(TEXT)
         btn.label.set_fontsize(12)
         for sp in bax.spines.values():
@@ -298,12 +375,19 @@ def main():
     sax.set_ylim(1, 0)
     sax.axis("off")
     sax.add_patch(Rectangle((0, 0), 1, 1, color=BTN))
-    thumb = Rectangle((0, 0), 1, VISIBLE / count, color=MUTED)
+    thumb = Rectangle((0, 0), 1, VISIBLE / rows, color=MUTED)
     sax.add_patch(thumb)
-    sax.set_visible(count > VISIBLE)
+    sax.set_visible(rows > VISIBLE)
+
+    # header of the extra section (a row in the menu that is not a button)
+    header = fig.add_axes([0.02, 0.5, 0.20, bh])
+    header.axis("off")
+    header.add_patch(Rectangle((0, 0.12), 1, 0.04, color=EXTRA_ACCENT, transform=header.transAxes))
+    header.text(0, 0.62, "EXTRA", color=EXTRA_ACCENT, fontsize=12, fontweight="bold", va="center")
+    header.text(0.30, 0.62, "not from the PDFs", color=MUTED, fontsize=9, va="center")
 
     # the menu is drawn separately from the rest of the window (that is what makes it fast)
-    menu_axes = [b.ax for b in buttons] + [sax]
+    menu_axes = [b.ax for b in buttons] + [sax, header]
     for ax in menu_axes:
         ax.set_animated(True)
 
@@ -318,10 +402,10 @@ def main():
         if event.key in ("up", "down"):
             current = menu["active"] if menu["active"] is not None else (-1 if event.key == "down" else count)
             new = int(np.clip(current + (1 if event.key == "down" else -1), 0, count - 1))
-            if new < menu["target"]:
-                scroll_to(new)
-            elif new > menu["target"] + VISIBLE - 1:
-                scroll_to(new - VISIBLE + 1)
+            if row_of[new] < menu["target"]:
+                scroll_to(row_of[new])
+            elif row_of[new] > menu["target"] + VISIBLE - 1:
+                scroll_to(row_of[new] - VISIBLE + 1)
             on_click(new)
 
     fig.canvas.mpl_connect("draw_event", on_draw)
